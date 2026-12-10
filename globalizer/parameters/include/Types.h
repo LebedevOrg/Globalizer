@@ -35,6 +35,7 @@
 
 #include <stdio.h>
 #include <string>
+#include <vector>
 #include <algorithm>
 #include <cstring>
 
@@ -850,20 +851,20 @@ void TStrings<Owner>::operator = (std::string data)
   strcpy(s, data.c_str());
 
   char* pp = strtok(s, this->mSeparator.c_str());
-  std::string tt[100];
+  std::vector<std::string> tt;
   std::string t = "";
   while (pp != 0)
   {
     char b[256];
     sscanf(pp, "%s", b);
     t = b;
-    tt[l] = t;
+    tt.push_back(t);
     pp = strtok(NULL, this->mSeparator.c_str());
     l++;
   }
 
   SetSize(l);
-  *this = tt;
+  if (l > 0) *this = tt.data();
 
   delete[] s;
 
@@ -995,18 +996,18 @@ void TInts<Owner>::operator = (std::string data)
   strcpy(s, data.c_str());
 
   char* pp = strtok(s, this->mSeparator.c_str());
-  int tt[100];
+  std::vector<int> tt;
   int t = 0;
   while (pp != 0)
   {
     int errCode = sscanf(pp, "%d", &t);
-    tt[l] = t;
+    tt.push_back(t);
     pp = strtok(NULL, this->mSeparator.c_str());
     l++;
   }
 
   SetSize(l);
-  *this = tt;
+  if (l > 0) *this = tt.data();
 
   delete[] s;
 
@@ -1138,18 +1139,18 @@ void TDoubles<Owner>::operator = (std::string data)
   strcpy(s, data.c_str());
 
   char* pp = strtok(s, this->mSeparator.c_str());
-  double tt[100];
+  std::vector<double> tt;
   double t = 0;
   while (pp != 0)
   {
     int errCode = sscanf(pp, "%lf", &t);
-    tt[l] = t;
+    tt.push_back(t);
     pp = strtok(NULL, this->mSeparator.c_str());
     l++;
   }
 
   SetSize(l);
-  *this = tt;
+  if (l > 0) *this = tt.data();
   //  delete[] s;
 }
 

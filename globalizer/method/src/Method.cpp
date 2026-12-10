@@ -26,6 +26,7 @@
 #include "SerializeToDashBoard.h"
 
 #include "OMPCalculation.h"
+#include "MPICalculationAsync.h"
 
 
 #include <cmath>
@@ -515,7 +516,24 @@ void Method::FirstIteration()
     }
 
     if (inputlocal.trials.size() > 0)
-      calculation.Calculate(inputlocal, outputlocal);
+    {
+      MPICalculationAsync* async = dynamic_cast<MPICalculationAsync*>(&calculation);
+      if (async != nullptr)
+      {
+        // Асинхронный MPI-вычислитель возвращает одно испытание (первое вычисленное), а здесь нужны
+        // значения всех точек первой итерации сразу: остальные вошли бы в поиск без значений, а их
+        // результаты пришли бы позже - к другим испытаниям. Точки первой итерации считаются
+        // пакетом на рабочих процессах (без них - на этом процессе); обычная асинхронная рассылка
+        // начинается со следующей итерации.
+        if (!async->CalculateAll(inputlocal, outputlocal))
+        {
+          OMPCalculation localCalculation(pTask);
+          localCalculation.Calculate(inputlocal, outputlocal);
+        }
+      }
+      else
+        calculation.Calculate(inputlocal, outputlocal);
+    }
 
     for (int j = 0; j < pTask.GetNumOfFunc(); j++)
     {
@@ -1795,10 +1813,17 @@ void Method::PrintSection()
 }
 
 // ------------------------------------------------------------------------------------------------
-void Method::SaveCurrentProgress()
+void Method::SaveCurrentProgress(bool force)
 {
-  if (parameters.FileSerializer.ToString().empty() || parameters.IsSerializeToDashBoard == false) 
+  if (parameters.FileSerializer.ToString().empty() || parameters.IsSerializeToDashBoard == false)
     return;
+  // Раз в SaveProgressStep итераций (и на первой итерации - файл создаётся), в конце решения - force:
+  // прежде файл JSON читался и переписывался целиком на каждой итерации
+  const int step = GLOBALIZER_MAX((int)parameters.SaveProgressStep, 1);
+  if (!force && lastSavedTrialsCount > 0 && iteration.IterationCount % step != 0)
+    return;
+  if (lastSavedTrialsCount == (int)pData->GetTrials().size())
+    return;                                           // новых точек нет
 
   // Получаем новые точки и интервалы с последнего сохранения
   std::vector<Trial*> newTrials;

@@ -173,6 +173,7 @@ void Parameters::SetDefaultParameters()
 
   InitOption(FileSerializer, \0, "-fs", "The path to save and upload", 1);
   InitOption(IsSerializeToDashBoard, false, "-IsSTDB", "Enable saving to JSON for dashboard", 1);
+  InitOption(SaveProgressStep, 500, "-spstep", "Save progress to JSON (-fs, -IsSTDB) every N iterations and at the end", 1);
 
   
   InitOption(MaxIterationsWithoutImprovement, 100, "-MIWI", "The maximum number of iterations without improvement, works only with the MaxIterWithoutImprovement stop criterion", 1);

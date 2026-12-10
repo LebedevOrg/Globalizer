@@ -283,6 +283,12 @@ void Task::TransformPoint(double* resPoint, const double* y)
 }
 
 // ------------------------------------------------------------------------------------------------
+int Task::GetTransferPointSize()
+{
+  return GetN();
+}
+
+// ------------------------------------------------------------------------------------------------
 int Task::GetStartDiscreteVariable() {
     return GetN() - GetNumberOfDiscreteVariable();
 }
