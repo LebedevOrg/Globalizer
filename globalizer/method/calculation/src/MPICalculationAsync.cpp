@@ -23,6 +23,32 @@
 #include "TaskFactory.h"
 #include "TrialFactory.h"
 
+#include <cmath>
+#include <float.h>
+
+// ------------------------------------------------------------------------------------------------
+// Индекс испытания по значениям функций, присланным рабочим процессом - как в
+// OMPCalculation::StartCalculate: первое нарушенное ограничение (значение > 0) или последняя
+// функция; не конечное значение - точка невычислима (-2); значение не меньше 1.7e308 - тоже
+// (-3): Task::CalculateFuncs возвращает MaxDouble, если вычисление функции бросило исключение
+// (например, разошёлся расчёт задачи на Python). Без этой проверки такое значение шло в метод
+// как обычное, и Method::CalculateGlobalR падал с «Infinite R!» (MPI_Abort всего решения).
+static int MpiTrialIndex(const double* funcValues, int numOfFunc)
+{
+  for (int fNumber = 0; fNumber < numOfFunc; fNumber++)
+  {
+#ifdef WIN32
+    if (!_finite(funcValues[fNumber]))
+#else
+    if (!std::isfinite(funcValues[fNumber]))
+#endif
+      return -2;
+    if ((fNumber == numOfFunc - 1) || (funcValues[fNumber] > 0))
+      return funcValues[fNumber] >= 1.7e308 ? -3 : fNumber;
+  }
+  return -1;
+}
+
 // ------------------------------------------------------------------------------------------------
 
 int MPICalculationAsync::transferPointSize = 0;
@@ -73,10 +99,7 @@ bool MPICalculationAsync::CalculateAll(InformationForCalculation& inputSet, TRes
             MPI_Recv(trial->FuncValues, MaxNumOfFunc, MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD, &status);
             inFlight--;
             // Итоговый индекс - как в RecieveCalculatedFunctional
-            trial->index = -1;
-            for (int fNumber = 0; trial->index == -1 && fNumber < pTask->GetNumOfFunc(); fNumber++)
-                if ((fNumber == (pTask->GetNumOfFunc() - 1)) || (trial->FuncValues[fNumber] > 0))
-                    trial->index = fNumber;
+            trial->index = MpiTrialIndex(trial->FuncValues, pTask->GetNumOfFunc());
             for (int j = 0; j <= trial->index; j++)
                 outputSet.countCalcTrials[j]++;
         }
@@ -137,16 +160,7 @@ void MPICalculationAsync::RecieveCalculatedFunctional()
     inFlight--;
 
     // Определяем итоговый индекс
-    int fNumber = 0;
-    vecTrials[ChildNum]->index = -1;
-    while ((vecTrials[ChildNum]->index == -1) && (fNumber < pTask->GetNumOfFunc()))
-    {
-        if ((fNumber == (pTask->GetNumOfFunc() - 1)) || (vecTrials[ChildNum]->FuncValues[fNumber] > 0))
-        {
-            vecTrials[ChildNum]->index = fNumber;
-        }
-        fNumber++;
-    }
+    vecTrials[ChildNum]->index = MpiTrialIndex(vecTrials[ChildNum]->FuncValues, pTask->GetNumOfFunc());
 }
 
 // ------------------------------------------------------------------------------------------------

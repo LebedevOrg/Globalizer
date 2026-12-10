@@ -24,6 +24,32 @@
 #include "TrialFactory.h"
 #include "OMPCalculation.h"
 
+#include <cmath>
+#include <float.h>
+
+// ------------------------------------------------------------------------------------------------
+// Индекс испытания по значениям функций, присланным рабочим процессом - как в
+// OMPCalculation::StartCalculate: первое нарушенное ограничение (значение > 0) или последняя
+// функция; не конечное значение - точка невычислима (-2); значение не меньше 1.7e308 - тоже
+// (-3): Task::CalculateFuncs возвращает MaxDouble, если вычисление функции бросило исключение
+// (например, разошёлся расчёт задачи на Python). Без этой проверки такое значение шло в метод
+// как обычное, и Method::CalculateGlobalR падал с «Infinite R!» (MPI_Abort всего решения).
+static int MpiTrialIndex(const double* funcValues, int numOfFunc)
+{
+  for (int fNumber = 0; fNumber < numOfFunc; fNumber++)
+  {
+#ifdef WIN32
+    if (!_finite(funcValues[fNumber]))
+#else
+    if (!std::isfinite(funcValues[fNumber]))
+#endif
+      return -2;
+    if ((fNumber == numOfFunc - 1) || (funcValues[fNumber] > 0))
+      return funcValues[fNumber] >= 1.7e308 ? -3 : fNumber;
+  }
+  return -1;
+}
+
 // ------------------------------------------------------------------------------------------------
 
 void MPICalculation::StartCalculate(InformationForCalculation& inputSet,
@@ -86,16 +112,8 @@ void MPICalculation::StartCalculate(InformationForCalculation& inputSet,
             // Принимаем вычисленное значение функции
             MPI_Recv(trail->FuncValues, MaxNumOfFunc, MPI_DOUBLE, i + 1, TagChildSolved, MPI_COMM_WORLD, &status);
 
-            // Определяем индекс
-            int fNumber = 0;
-            while ((trail->index == -1) && (fNumber < pTask->GetNumOfFunc()))
-            {
-                if ((fNumber == (pTask->GetNumOfFunc() - 1)) || (trail->FuncValues[fNumber] > 0))
-                {
-                    trail->index = fNumber;
-                }
-                fNumber++;
-            }
+            // Определяем индекс (невычислимая точка: -2 / -3, MpiTrialIndex)
+            trail->index = MpiTrialIndex(trail->FuncValues, pTask->GetNumOfFunc());
         }
     }
 
