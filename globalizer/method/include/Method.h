@@ -360,7 +360,8 @@ public:
   virtual void PrintSection();
 
   /// Сохранение в json файл
-  void SaveCurrentProgress();
+  /// Сохраняет прогресс (-fs, -IsSTDB): раз в SaveProgressStep итераций; force - сейчас (конец решения)
+  void SaveCurrentProgress(bool force = false);
 
 };
 

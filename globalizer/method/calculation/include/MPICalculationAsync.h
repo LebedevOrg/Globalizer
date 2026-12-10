@@ -50,6 +50,17 @@ protected:
     /// "Внутренний" номер потомка среди всех потомков данного процесса
     int ChildNum = 0;
 
+    /// Число координат точки, которыми обмениваются с рабочими процессами (Task::GetTransferPointSize
+    /// последнего вычислителя; 0 - parameters.Dimension) - для AsyncFinilize
+    static int transferPointSize;
+
+    /// Заданий в работе у рабочих процессов (отправлено и ещё не получено) - их результаты
+    /// собирает AsyncFinilize
+    static int inFlight;
+
+    /// Отправляет рабочему процессу child точку задачи для испытания trial (Task::TransformPoint)
+    void SendPoint(Trial* trial, int child);
+
     /**
      * \brief Первоначальная рассылка задач всем рабочим процессам.
      */
@@ -64,6 +75,15 @@ protected:
     void RecieveCalculatedFunctional();
 
 public:
+    /**
+     * \brief Вычисляет все испытания inputSet на рабочих процессах и ждёт все результаты
+     * (пакетами по числу рабочих процессов) - для первой итерации со стартовой точкой
+     * (Method::FirstIteration), где нужны значения всех точек сразу. Заданий в работе до и после
+     * вызова нет; следующая итерация начинается обычной асинхронной рассылкой.
+     * \return false, если рабочих процессов нет (вызывающий считает точки сам)
+     */
+    bool CalculateAll(InformationForCalculation& inputSet, TResultForCalculation& outputSet);
+
     /**
      * \brief Статический метод для корректного завершения работы.
      *

@@ -23,6 +23,7 @@
 #include "Common.h"
 #include "GlobProcess.h"
 #include "MethodFactory.h"
+#include "Method.h"
 #include "EvolventFactory.h"
 #include "MPICalculationAsync.h"
 
@@ -129,6 +130,15 @@ void Process::Solve()
     }
 
   }
+
+  // Прогресс (-fs, -IsSTDB) - и в конце решения: между сохранениями он пишется раз в -spstep итераций
+  if (Method* method = dynamic_cast<Method*>(pMethod))
+    method->SaveCurrentProgress(true);
+
+  // Асинхронный MPI: результаты заданий, оставшихся у рабочих процессов (решение остановилось
+  // внутри итерации), - до конца этого решения, а не в следующем решении того же процесса
+  if (parameters.TypeCalculation == AsyncMPI)
+    MPICalculationAsync::AsyncFinilize();
 
   EndIterations();
 

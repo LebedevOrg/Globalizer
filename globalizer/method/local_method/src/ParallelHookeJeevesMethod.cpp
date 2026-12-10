@@ -352,6 +352,29 @@ double ParallelHookeJeevesMethod::MakeResearch(OBJECTIV_TYPE* StartPoint)
     StartPoint[i] = bestCoordinate[i];
   }
 
+  // Значение должно принадлежать возвращаемой точке: после отката пакета bestCoordinate мог
+  // остаться от отменённой маски. Берём лучшее вычисленное испытание исследования - его
+  // координаты и значение (при равенстве - точку bestCoordinate, если она вычислена).
+  {
+    const Trial* best = 0;
+    double value = HUGE_VAL;
+    for (auto iter = data.begin(); iter != data.end(); iter++)
+    {
+      const double v = ObjectiveValue(iter->second);
+      if (v < value)
+      {
+        value = v;
+        best = iter->second;
+      }
+    }
+    if (best != 0)
+    {
+      for (int i = 0; i < mDimension; i++)
+        StartPoint[i] = best->y[i];
+      bestValue = value;
+    }
+  }
+
   // В журнал (mSearchSequence) попадают копии испытаний, поэтому сами
   // испытания всегда освобождаются.
   for (auto iter = data.begin(); iter != data.end(); iter++)

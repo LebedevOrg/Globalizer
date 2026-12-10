@@ -243,6 +243,9 @@ public:
   TString<Parameters> FileSerializer;
   /// Включить сохранение в json для dashboard
   TBool<Parameters> IsSerializeToDashBoard;
+  /// Сохранять прогресс (-fs, -IsSTDB) раз в столько итераций и в конце решения (-spstep); прежде -
+  /// на каждой итерации: файл JSON читался и переписывался целиком, итерации замедлялись с его ростом
+  TInt<Parameters> SaveProgressStep;
   /// путь, по которому будут сохранены многомерные точки, поставленные методом корневого процесса
   TString<Parameters> IterPointsSavePath;
   /// Через какое количество итераций сохранять точки

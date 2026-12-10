@@ -288,6 +288,15 @@ public:
 /// <param name="y"></param>
   virtual void TransformPoint(double* resPoint, const double* y);
 
+  /**
+  * \brief Число координат точки, которую MPI-вычислители (MPICalculation, MPICalculationAsync)
+  * передают рабочему процессу: точка испытания y переводится в точку задачи TransformPoint и
+  * отправляется целиком. По умолчанию - GetN() (точка задачи и есть y); у подзадачи, которая
+  * меняет часть координат задачи (HDTask решателя HDSolver), - размерность всей задачи: рабочий
+  * процесс вычисляет функции задачи в полной точке.
+  */
+  virtual int GetTransferPointSize();
+
   /// Возвращает индекс, с которого начинаются дискретные параметры
   /// (для MixedIntegerMethod)
   virtual int GetStartDiscreteVariable();

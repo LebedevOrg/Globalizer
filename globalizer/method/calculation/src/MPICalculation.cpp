@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <cstring>
+#include <vector>
 
 #include "TaskFactory.h"
 #include "TrialFactory.h"
@@ -28,28 +29,58 @@
 void MPICalculation::StartCalculate(InformationForCalculation& inputSet,
     TResultForCalculation& outputSet)
 {
+    // Рабочему процессу отправляется точка задачи (Task::TransformPoint): у подзадачи HDSolver
+    // (HDTask) - полная точка, у обычной задачи - y (GetTransferPointSize() == Dimension)
+    const int pointSize = pTask->GetTransferPointSize();
+    std::vector<double> point(pointSize);
+    // Пакет может быть неполным: пустые (нулевые) слоты оставляет, например, параллельный метод
+    // Хука-Дживса (локальное уточнение). Рабочему процессу без точек задание не отправляется;
+    // пустой слот в блоке процесса заполняется точкой блока, результат отбрасывается.
+    const unsigned int block = parameters.MpiBlockSize;
+    auto slot = [&](unsigned int i, unsigned int j) -> Trial* {
+        const size_t k = i * block + j;
+        return k < inputSet.trials.size() ? inputSet.trials[k] : nullptr;
+    };
+    auto firstOfBlock = [&](unsigned int i) -> Trial* {
+        for (unsigned int j = 0; j < block; j++)
+            if (slot(i, j) != nullptr)
+                return slot(i, j);
+        return nullptr;
+    };
     for (unsigned int i = 0; i < parameters.GetProcNum() - 1; i++)
     {
+        Trial* first = firstOfBlock(i);
+        if (first == nullptr)
+            continue;
         int isFinish = 0;
         // Отправляем флаг, что есть работа
         MPI_Send(&isFinish, 1, MPI_INT, i + 1, TagChildSolved, MPI_COMM_WORLD);
 
         // Отправляем блок точек на каждый процесс
-        for (unsigned int j = 0; j < parameters.MpiBlockSize; j++) {
-            Trial* trail = inputSet.trials[i * (parameters.MpiBlockSize) + j];
+        for (unsigned int j = 0; j < block; j++) {
+            Trial* trail = slot(i, j) != nullptr ? slot(i, j) : first;
             trail->index = -1;
-            // Отправляем координаты y
-            MPI_Send(trail->y, parameters.Dimension, MPI_DOUBLE, i + 1, TagChildSolved, MPI_COMM_WORLD);
+            // Отправляем координаты точки задачи
+            pTask->TransformPoint(point.data(), trail->y);
+            MPI_Send(point.data(), pointSize, MPI_DOUBLE, i + 1, TagChildSolved, MPI_COMM_WORLD);
         }
     }
 
     MPI_Status status;
+    double ignored[MaxNumOfFunc];
     // Сбор результатов от рабочих процессов
     for (unsigned int i = 0; i < parameters.GetProcNum() - 1; i++)
     {
+        if (firstOfBlock(i) == nullptr)
+            continue;
         // Принимаем все отправленные точки обратно
-        for (unsigned int j = 0; j < parameters.MpiBlockSize; j++) {
-            Trial* trail = inputSet.trials[i * (parameters.MpiBlockSize) + j];
+        for (unsigned int j = 0; j < block; j++) {
+            Trial* trail = slot(i, j);
+            if (trail == nullptr)
+            {
+                MPI_Recv(ignored, MaxNumOfFunc, MPI_DOUBLE, i + 1, TagChildSolved, MPI_COMM_WORLD, &status);
+                continue;
+            }
             trail->index = -1;
 
             // Принимаем вычисленное значение функции
@@ -71,6 +102,8 @@ void MPICalculation::StartCalculate(InformationForCalculation& inputSet,
     // Подсчет количества вычислений
     for (unsigned int i = 0; i < inputSet.trials.size(); i++)
     {
+        if (outputSet.trials[i] == nullptr)
+            continue;
         for (int j = 0; j <= outputSet.trials[i]->index; j++)
             outputSet.countCalcTrials[j]++;
     }
@@ -87,6 +120,8 @@ void MPICalculation::StartCalculateInBorder(InformationForCalculation& inputSet,
 
     for (unsigned int i = 0; i < inputSet.trials.size(); i++)
     {
+        if (outputSet.trials[i] == nullptr)
+            continue;
         for (int j = 0; j <= outputSet.trials[i]->index; j++)
             outputSet.countCalcTrials[j]++;
     }
@@ -140,6 +175,8 @@ void MPICalculation::Calculate(InformationForCalculation& inputSet,
 
             for (unsigned int i = 0; i < inputSet.trials.size(); i++)
             {
+                if (outputSet.trials[i] == nullptr)
+                    continue;
                 for (int j = 0; j <= outputSet.trials[i]->index; j++)
                     outputSet.countCalcTrials[j]++;
             }

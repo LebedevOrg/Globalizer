@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <algorithm>
+#include <vector>
 #include "TrialFactory.h"
 
 LocalMethod::LocalMethod(Task* _pTask, Trial _StartPoint, int logPoints) :
@@ -77,6 +78,8 @@ Trial LocalMethod::StartOptimization()
   mCurrentPoint = new OBJECTIV_TYPE[mDimension];
   mCurrentResearchDirection = new OBJECTIV_TYPE[mDimension];
   mPreviousResearchDirection = new OBJECTIV_TYPE[mDimension];
+  // Point where currentFValue was computed: the solution must pair these coordinates with that value
+  std::vector<OBJECTIV_TYPE> bestY(mStartPoint, mStartPoint + mDimension);
 
   while (mTrialsCounter < mMaxTrial) {
     i++;
@@ -85,6 +88,7 @@ Trial LocalMethod::StartOptimization()
       std::memcpy(mCurrentPoint, mStartPoint, sizeof(OBJECTIV_TYPE)*mDimension);
       std::memcpy(mCurrentResearchDirection, mStartPoint, sizeof(OBJECTIV_TYPE)*mDimension);
       currentFValue = EvaluateObjectiveFunctiuon(mCurrentPoint);
+      bestY.assign(mCurrentPoint, mCurrentPoint + mDimension);
       needRestart = false;
     }
 
@@ -93,6 +97,8 @@ Trial LocalMethod::StartOptimization()
     double nextFValue = MakeResearch(mCurrentResearchDirection);
 
     if (currentFValue > nextFValue) {
+      // MakeResearch left the research point (its value is nextFValue) in mCurrentResearchDirection
+      bestY.assign(mCurrentResearchDirection, mCurrentResearchDirection + mDimension);
       DoStep();
 
       if (mIsLogPoints == 2)
@@ -121,8 +127,7 @@ Trial LocalMethod::StartOptimization()
 
   if (currentFValue < mBestPoint.FuncValues[mConstraintsNumber])
   {
-    std::memcpy(mBestPoint.y,
-      mPreviousResearchDirection, sizeof(OBJECTIV_TYPE)*mDimension);
+    std::memcpy(mBestPoint.y, bestY.data(), sizeof(OBJECTIV_TYPE)*mDimension);
     mBestPoint.FuncValues[mConstraintsNumber] = currentFValue;
     mSearchSequence.push_back(mBestPoint);
   }

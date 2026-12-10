@@ -18,11 +18,72 @@
 #include <stdlib.h>
 #include <string.h>
 #include <cstring>
+#include <vector>
 
 #include "TaskFactory.h"
 #include "TrialFactory.h"
 
 // ------------------------------------------------------------------------------------------------
+
+int MPICalculationAsync::transferPointSize = 0;
+int MPICalculationAsync::inFlight = 0;
+
+
+void MPICalculationAsync::SendPoint(Trial* trial, int child)
+{
+    // Точка задачи (у подзадачи HDSolver - полная точка, у обычной задачи - y)
+    transferPointSize = pTask->GetTransferPointSize();
+    std::vector<double> point(transferPointSize);
+    pTask->TransformPoint(point.data(), trial->y);
+    MPI_Send(point.data(), transferPointSize, MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD);
+    inFlight++;
+}
+
+
+bool MPICalculationAsync::CalculateAll(InformationForCalculation& inputSet, TResultForCalculation& outputSet)
+{
+    const int workers = parameters.GetProcNum() - 1;
+    if (workers < 1)
+        return false;
+    // Результаты прежних асинхронных заданий не должны попасть к этим испытаниям
+    AsyncFinilize();
+
+    const size_t n = inputSet.trials.size();
+    outputSet.trials.assign(inputSet.trials.begin(), inputSet.trials.end());
+    outputSet.countCalcTrials.assign(pTask->GetNumOfFunc(), 0);
+
+    MPI_Status status;
+    for (size_t start = 0; start < n; start += workers)
+    {
+        const size_t end = (n < start + workers) ? n : start + workers;
+        for (size_t i = start; i < end; i++)
+        {
+            int isFinish = 0;
+            const int child = (int)(i - start) + 1;
+            MPI_Send(&isFinish, 1, MPI_INT, child, TagChildSolved, MPI_COMM_WORLD);
+            SendPoint(inputSet.trials[i], child);
+        }
+        std::vector<double> point(transferPointSize);
+        for (size_t i = start; i < end; i++)
+        {
+            const int child = (int)(i - start) + 1;
+            Trial* trial = inputSet.trials[i];
+            MPI_Recv(&trial->index, 1, MPI_INT, child, TagChildSolved, MPI_COMM_WORLD, &status);
+            MPI_Recv(point.data(), (int)point.size(), MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD, &status);
+            MPI_Recv(trial->FuncValues, MaxNumOfFunc, MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD, &status);
+            inFlight--;
+            // Итоговый индекс - как в RecieveCalculatedFunctional
+            trial->index = -1;
+            for (int fNumber = 0; trial->index == -1 && fNumber < pTask->GetNumOfFunc(); fNumber++)
+                if ((fNumber == (pTask->GetNumOfFunc() - 1)) || (trial->FuncValues[fNumber] > 0))
+                    trial->index = fNumber;
+            for (int j = 0; j <= trial->index; j++)
+                outputSet.countCalcTrials[j]++;
+        }
+    }
+    return true;
+}
+
 
 void MPICalculationAsync::AsyncFinilize()
 {
@@ -40,10 +101,14 @@ void MPICalculationAsync::AsyncFinilize()
         fout.close();
     }
 
-    for (int i = 0; i < parameters.GetProcNum() - 2; i++) {
+    // Результаты всех заданий в работе (прежде - всегда GetProcNum() - 2: решение, остановленное
+    // внутри итерации, оставляло задания у рабочих процессов, и их результаты следующее решение
+    // того же процесса (блок HDSolver) принимало как свои). Без заданий - ничего не делает.
+    std::vector<double> point(transferPointSize > 0 ? transferPointSize : (int)parameters.Dimension);
+    for (; inFlight > 0; inFlight--) {
         MPI_Recv(&OptimEstimation.index, 1, MPI_INT, MPI_ANY_SOURCE, TagChildSolved, MPI_COMM_WORLD, &status);
         Child = status.MPI_SOURCE;
-        MPI_Recv(OptimEstimation.y, parameters.Dimension, MPI_DOUBLE, Child, TagChildSolved, MPI_COMM_WORLD, &status);
+        MPI_Recv(point.data(), (int)point.size(), MPI_DOUBLE, Child, TagChildSolved, MPI_COMM_WORLD, &status);
         MPI_Recv(OptimEstimation.FuncValues, MaxNumOfFunc, MPI_DOUBLE, Child, TagChildSolved, MPI_COMM_WORLD, &status);
     }
 }
@@ -63,10 +128,13 @@ void MPICalculationAsync::RecieveCalculatedFunctional()
     // Запоминаем внутренний индекс процесса
     ChildNum = ChildNumRecv - 1;
     vecTrials[ChildNum]->index = index;
-    // Принимаем координаты точки
-    MPI_Recv(vecTrials[ChildNum]->y, parameters.Dimension, MPI_DOUBLE, ChildNumRecv, TagChildSolved, MPI_COMM_WORLD, &status);
+    // Принимаем координаты точки (рабочий процесс возвращает полученную точку задачи - её координаты
+    // не нужны: y испытания остаётся как есть; у подзадачи HDSolver это точка другой размерности)
+    std::vector<double> point(transferPointSize > 0 ? transferPointSize : (int)parameters.Dimension);
+    MPI_Recv(point.data(), (int)point.size(), MPI_DOUBLE, ChildNumRecv, TagChildSolved, MPI_COMM_WORLD, &status);
     // Принимаем значения функционалов
     MPI_Recv(vecTrials[ChildNum]->FuncValues, MaxNumOfFunc, MPI_DOUBLE, ChildNumRecv, TagChildSolved, MPI_COMM_WORLD, &status);
+    inFlight--;
 
     // Определяем итоговый индекс
     int fNumber = 0;
@@ -100,8 +168,8 @@ void MPICalculationAsync::FirstStartCalculate(InformationForCalculation& inputSe
         Trial* trail = inputSet.trials[i];
         trail->index = 0;
         vecTrials[i]->index = 0;
-        // Отправляем координаты y
-        MPI_Send(trail->y, parameters.Dimension, MPI_DOUBLE, i + 1, TagChildSolved, MPI_COMM_WORLD);
+        // Отправляем координаты точки задачи
+        SendPoint(trail, i + 1);
     }
 
     RecieveCalculatedFunctional();
@@ -133,7 +201,7 @@ void MPICalculationAsync::StartCalculate(InformationForCalculation& inputSet,
 
     vecTrials[ChildNum] = inputSet.trials[0];
 
-    MPI_Send(vecTrials[ChildNum]->y, parameters.Dimension, MPI_DOUBLE, ChildNumRecv, TagChildSolved, MPI_COMM_WORLD);
+    SendPoint(vecTrials[ChildNum], ChildNumRecv);
 
     RecieveCalculatedFunctional();
 
