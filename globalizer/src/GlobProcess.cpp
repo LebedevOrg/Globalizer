@@ -137,8 +137,15 @@ void Process::Solve()
 
   // Асинхронный MPI: результаты заданий, оставшихся у рабочих процессов (решение остановилось
   // внутри итерации), - до конца этого решения, а не в следующем решении того же процесса
+  // Их результаты учитываются (Method::ProcessAsyncResults): прежде они отбрасывались - испытания
+  // оставались в поисковой информации без значений, и лучшее из них не попадало в оптимум
   if (parameters.TypeCalculation == AsyncMPI)
-    MPICalculationAsync::AsyncFinilize();
+  {
+    if (Method* method = dynamic_cast<Method*>(pMethod))
+      method->ProcessAsyncResults();
+    else
+      MPICalculationAsync::AsyncFinilize();
+  }
 
   EndIterations();
 
@@ -762,7 +769,13 @@ void Process::DoIteration()
     {
       IsOptimumFound = true;
       if (parameters.TypeCalculation == AsyncMPI)
-        MPICalculationAsync::AsyncFinilize();  
+      {
+        // результаты заданий в работе - в поисковую информацию и оценку оптимума
+        if (Method* method = dynamic_cast<Method*>(pMethod))
+          method->ProcessAsyncResults();
+        else
+          MPICalculationAsync::AsyncFinilize();
+      }
       pMethod->FinalizeIteration();
     }
   }

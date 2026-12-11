@@ -58,6 +58,16 @@ protected:
     /// собирает AsyncFinilize
     static int inFlight;
 
+    /// Испытания в работе по MPI-рангу рабочего процесса (0 - задания нет): их точки метод не
+    /// выдаёт повторно (PendingTrials), их результаты AsyncFinilize записывает в сами испытания
+    static std::vector<Trial*> pending;
+
+    /// Число функций задачи последнего вычислителя - индекс испытания в AsyncFinilize
+    static int numOfFunc;
+
+    /// Запоминает испытание trial, отправленное рабочему процессу child
+    static void SetPending(int child, Trial* trial);
+
     /// Отправляет рабочему процессу child точку задачи для испытания trial (Task::TransformPoint)
     void SendPoint(Trial* trial, int child);
 
@@ -87,9 +97,16 @@ public:
     /**
      * \brief Статический метод для корректного завершения работы.
      *
-     * Собирает оставшиеся в работе результаты перед выходом.
+     * Собирает оставшиеся в работе результаты перед выходом. keep = true - значения и индекс
+     * записываются в сами испытания (они ещё в поисковой информации метода), и испытания
+     * возвращаются: метод учитывает их (Method::ProcessAsyncResults) - прежде результаты
+     * последних заданий решения отбрасывались. keep = false - только принять (испытания
+     * могли принадлежать прежнему решению).
      */
-    static void AsyncFinilize();
+    static std::vector<Trial*> AsyncFinilize(bool keep = false);
+
+    /// Испытания, которые сейчас считают рабочие процессы
+    static std::vector<Trial*> PendingTrials();
     /**
      * \brief Конструктор.
      * \param _pTask Ссылка на объект задачи.

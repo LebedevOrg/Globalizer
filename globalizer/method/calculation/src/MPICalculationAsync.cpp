@@ -53,16 +53,40 @@ static int MpiTrialIndex(const double* funcValues, int numOfFunc)
 
 int MPICalculationAsync::transferPointSize = 0;
 int MPICalculationAsync::inFlight = 0;
+std::vector<Trial*> MPICalculationAsync::pending;
+int MPICalculationAsync::numOfFunc = 1;
+
+
+void MPICalculationAsync::SetPending(int child, Trial* trial)
+{
+    if (child < 0)
+        return;
+    if ((int)pending.size() <= child)
+        pending.resize(child + 1, nullptr);
+    pending[child] = trial;
+}
+
+
+std::vector<Trial*> MPICalculationAsync::PendingTrials()
+{
+    std::vector<Trial*> result;
+    for (Trial* t : pending)
+        if (t != nullptr)
+            result.push_back(t);
+    return result;
+}
 
 
 void MPICalculationAsync::SendPoint(Trial* trial, int child)
 {
     // Точка задачи (у подзадачи HDSolver - полная точка, у обычной задачи - y)
     transferPointSize = pTask->GetTransferPointSize();
+    numOfFunc = pTask->GetNumOfFunc();
     std::vector<double> point(transferPointSize);
     pTask->TransformPoint(point.data(), trial->y);
     MPI_Send(point.data(), transferPointSize, MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD);
     inFlight++;
+    SetPending(child, trial);
 }
 
 
@@ -98,6 +122,7 @@ bool MPICalculationAsync::CalculateAll(InformationForCalculation& inputSet, TRes
             MPI_Recv(point.data(), (int)point.size(), MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD, &status);
             MPI_Recv(trial->FuncValues, MaxNumOfFunc, MPI_DOUBLE, child, TagChildSolved, MPI_COMM_WORLD, &status);
             inFlight--;
+            SetPending(child, nullptr);
             // Итоговый индекс - как в RecieveCalculatedFunctional
             trial->index = MpiTrialIndex(trial->FuncValues, pTask->GetNumOfFunc());
             for (int j = 0; j <= trial->index; j++)
@@ -108,13 +133,14 @@ bool MPICalculationAsync::CalculateAll(InformationForCalculation& inputSet, TRes
 }
 
 
-void MPICalculationAsync::AsyncFinilize()
+std::vector<Trial*> MPICalculationAsync::AsyncFinilize(bool keep)
 {
     // Необходимо собрать данные со всех процессов, кроме того, который
     // последним прислал ответ, так как он уже свободен.
     MPI_Status status;
     Trial OptimEstimation;
     int Child;
+    std::vector<Trial*> done;
 
     if (parameters.DebugAsyncCalculation != 0) {
         std::ofstream fout;
@@ -128,12 +154,24 @@ void MPICalculationAsync::AsyncFinilize()
     // внутри итерации, оставляло задания у рабочих процессов, и их результаты следующее решение
     // того же процесса (блок HDSolver) принимало как свои). Без заданий - ничего не делает.
     std::vector<double> point(transferPointSize > 0 ? transferPointSize : (int)parameters.Dimension);
+    // keep: результат - в само испытание (прежде - во временное, и результаты последних заданий
+    // решения терялись: в файле испытаний они оставались без значений, а лучшее из них не
+    // попадало в оценку оптимума)
     for (; inFlight > 0; inFlight--) {
         MPI_Recv(&OptimEstimation.index, 1, MPI_INT, MPI_ANY_SOURCE, TagChildSolved, MPI_COMM_WORLD, &status);
         Child = status.MPI_SOURCE;
+        Trial* trial = (keep && Child >= 0 && Child < (int)pending.size()) ? pending[Child] : nullptr;
+        Trial* target = trial != nullptr ? trial : &OptimEstimation;
         MPI_Recv(point.data(), (int)point.size(), MPI_DOUBLE, Child, TagChildSolved, MPI_COMM_WORLD, &status);
-        MPI_Recv(OptimEstimation.FuncValues, MaxNumOfFunc, MPI_DOUBLE, Child, TagChildSolved, MPI_COMM_WORLD, &status);
+        MPI_Recv(target->FuncValues, MaxNumOfFunc, MPI_DOUBLE, Child, TagChildSolved, MPI_COMM_WORLD, &status);
+        SetPending(Child, nullptr);
+        if (trial != nullptr) {
+            trial->index = MpiTrialIndex(trial->FuncValues, numOfFunc);
+            done.push_back(trial);
+        }
     }
+    pending.assign(pending.size(), nullptr);
+    return done;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -158,6 +196,7 @@ void MPICalculationAsync::RecieveCalculatedFunctional()
     // Принимаем значения функционалов
     MPI_Recv(vecTrials[ChildNum]->FuncValues, MaxNumOfFunc, MPI_DOUBLE, ChildNumRecv, TagChildSolved, MPI_COMM_WORLD, &status);
     inFlight--;
+    SetPending(ChildNumRecv, nullptr);
 
     // Определяем итоговый индекс
     vecTrials[ChildNum]->index = MpiTrialIndex(vecTrials[ChildNum]->FuncValues, pTask->GetNumOfFunc());

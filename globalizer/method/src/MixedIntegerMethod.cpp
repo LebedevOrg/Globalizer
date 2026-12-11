@@ -429,14 +429,9 @@ void MixedIntegerMethod::CalculateIterationPoints()
 
   int LocalMix = parameters.LocalMix;
 
-  if (GetIterationType(iteration.IterationCount, LocalMix) == Global)
-  {
-
-    pData->GetBestIntervals(BestIntervals.data(), parameters.NumPoints);
-
-  }
-  else
-    pData->GetBestLocalIntervals(BestIntervals.data(), parameters.NumPoints);
+  // асинхронный MPI - без интервалов ещё считаемых точек (Method::SelectBestIntervals)
+  SelectBestIntervals(BestIntervals.data(), parameters.NumPoints,
+    GetIterationType(iteration.IterationCount, LocalMix) != Global);
   // Пока заполняем одновременно вектор CurTrials, и вектор интервалов
 
   CalculateCurrentPoints(BestIntervals);

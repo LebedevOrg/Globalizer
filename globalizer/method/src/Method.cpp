@@ -661,17 +661,110 @@ void Method::CalculateIterationPoints()
 
   int LocalMix = parameters.LocalMix;
 
-  if (GetIterationType(iteration.IterationCount, LocalMix) == Global)
-  {
-
-    pData->GetBestIntervals(BestIntervals.data(), parameters.NumPoints);
-
-  }
-  else
-    pData->GetBestLocalIntervals(BestIntervals.data(), parameters.NumPoints);
+  SelectBestIntervals(BestIntervals.data(), parameters.NumPoints,
+    GetIterationType(iteration.IterationCount, LocalMix) != Global);
   // Пока заполняем одновременно вектор CurTrials, и вектор интервалов
 
   CalculateCurrentPoints(BestIntervals);
+}
+
+// ------------------------------------------------------------------------------------------------
+void Method::SelectBestIntervals(SearchInterval** intervals, int count, bool local)
+{
+  std::vector<Trial*> busy;
+  if (parameters.TypeCalculation == AsyncMPI)
+    busy = MPICalculationAsync::PendingTrials();
+  if (busy.empty())
+  {
+    if (local)
+      pData->GetBestLocalIntervals(intervals, count);
+    else
+      pData->GetBestIntervals(intervals, count);
+    return;
+  }
+
+  // Точку испытания, которое ещё считается, метод не знает (она войдёт в поисковую информацию,
+  // когда придёт результат), а её интервал после пересчёта характеристик (Recalc, RefillQueue)
+  // снова в очереди - и следующему процессу доставалась та же точка
+  auto isBusy = [&busy](SearchInterval* p) {
+    for (Trial* t : busy)
+      if (p->xl() < t->X() && t->X() < p->xr())
+        return true;
+    return false;
+  };
+  auto seen = [](const std::vector<SearchInterval*>& v, SearchInterval* p) {
+    for (SearchInterval* q : v)
+      if (q == p)
+        return true;
+    return false;
+  };
+
+  std::vector<SearchInterval*> chosen, skipped;
+  // занятых интервалов не больше, чем заданий в работе
+  const int maxPops = (int)busy.size() + count;
+  for (int k = 0; k < maxPops && (int)chosen.size() < count; k++)
+  {
+    SearchInterval* p = 0;
+    if (local)
+      pData->GetBestLocalIntervals(&p, 1);
+    else
+      pData->GetBestIntervals(&p, 1);
+    if (p == 0)
+      break;
+    if (seen(chosen, p) || seen(skipped, p))
+      continue;                       // очередь перезаполнена - тот же интервал ещё раз
+    if (isBusy(p))
+      skipped.push_back(p);
+    else
+      chosen.push_back(p);
+  }
+  // свободных интервалов не хватило - как прежде: лучшие из занятых
+  for (size_t i = 0; (int)chosen.size() < count && i < skipped.size(); )
+  {
+    chosen.push_back(skipped[i]);
+    skipped.erase(skipped.begin() + i);
+  }
+  while ((int)chosen.size() < count)
+  {
+    SearchInterval* p = 0;
+    if (local)
+      pData->GetBestLocalIntervals(&p, 1);
+    else
+      pData->GetBestIntervals(&p, 1);
+    chosen.push_back(p);
+  }
+  for (int i = 0; i < count; i++)
+    intervals[i] = chosen[i];
+
+  // Занятые - обратно в очередь (один раз: элемент очереди интервала после вытеснения или
+  // Clear может быть устаревшим, поэтому удаление - по значению)
+  for (SearchInterval* p : skipped)
+  {
+    p->SetQueueElementa(0);
+    pData->DeleteIntervalFromQueue(p);
+    pData->PushToQueue(p);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+void Method::ProcessAsyncResults()
+{
+  if (parameters.TypeCalculation != AsyncMPI)
+    return;
+  std::vector<Trial*> done = MPICalculationAsync::AsyncFinilize(true);
+  if (done.empty())
+    return;
+
+  std::vector<Trial*> saved = iteration.pCurTrials;
+  iteration.pCurTrials = done;
+  for (Trial* t : done)
+    for (int j = 0; j <= t->index && j < pTask.GetNumOfFunc(); j++)
+      functionCalculationCount[j]++;
+  EstimateOptimum();
+  RenewSearchData();
+  iteration.pCurTrials = saved;
+  for (unsigned int i = 0; i < iteration.pCurTrials.size(); i++)
+    iteration.pCurTrials[i] = 0;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -828,7 +921,18 @@ void Method::CalculateFunctionals()
   }
 
 
-  calculation.Calculate(inputSet, outputSet);
+  // Асинхронный MPI, первая итерация: все её точки - пакетом. Иначе в работе оставались бы
+  // NumPoints - 1 точек при двух интервалах поиска: свободного интервала нет, и следующая точка
+  // повторяла бы ещё считаемую (SelectBestIntervals)
+  MPICalculationAsync* async = (parameters.TypeCalculation == AsyncMPI && iteration.IterationCount == 1)
+    ? dynamic_cast<MPICalculationAsync*>(&calculation) : nullptr;
+  for (unsigned int i = 0; async != nullptr && i < iteration.pCurTrials.size(); i++)
+    if (iteration.pCurTrials[i] == 0)
+      async = nullptr;                // не все точки первой итерации заданы - как прежде
+  if (async != nullptr && async->CalculateAll(inputSet, outputSet))
+    isAsyncFirstBatch = true;
+  else
+    calculation.Calculate(inputSet, outputSet);
 
   for (unsigned int i = 0; i < iteration.pCurTrials.size(); i++)
   {
@@ -1287,8 +1391,17 @@ void Method::RenewSearchData()
     if (p == 0)
       continue;
 
-    if (interval == 0)
-      interval = iteration.pCurTrials[j]->leftInterval;
+    // Интервал, который точка разделила: AddCurrentPoint ищет его заново, если прежний уже
+    // изменён (асинхронный MPI: пока точка считалась, интервал делили другие испытания)
+    interval = iteration.pCurTrials[j]->leftInterval;
+
+    // Асинхронный MPI: интервал ещё считаемой точки мог остаться в очереди (SelectBestIntervals) -
+    // с прежней характеристикой; ниже он вставляется с новой
+    if (parameters.TypeCalculation == AsyncMPI && !pData->IsRecalc())
+    {
+      interval->SetQueueElementa(0);
+      pData->DeleteIntervalFromQueue(interval);
+    }
 
     //Обработка началной итерации
     if (iteration.IterationCount == 1)
@@ -1368,8 +1481,13 @@ void Method::FinalizeIteration()
 
   if (parameters.TypeCalculation == AsyncMPI)
   {
-    SetNumPoints(1);
-    parameters.NumPoints = 1;
+    if (isAsyncFirstBatch)
+      isAsyncFirstBatch = false;      // первая итерация - пакетом: следующая - по точке каждому процессу
+    else
+    {
+      SetNumPoints(1);
+      parameters.NumPoints = 1;
+    }
   }
 
   if (isLocalZUpdate)//Если нужен пересчет - обновился минимум
